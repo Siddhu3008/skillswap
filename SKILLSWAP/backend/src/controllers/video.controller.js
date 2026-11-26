@@ -1,4 +1,5 @@
 const path = require('path')
+
 const fs = require('fs')
 const Video = require('../models/Video')
 const User = require('../models/User')
@@ -24,7 +25,8 @@ const uploadVideo = async (req, res) => {
       })
     }
 
-    const uploadsDir = path.join(__dirname, '..', '..', 'uploads', 'videos')
+    
+const uploadsDir = path.join(__dirname, '..', '..', 'uploads', 'videos')
     ensureUploadDir(uploadsDir)
 
     // Check for duplicate video (same original name, topic, level, and tutor)

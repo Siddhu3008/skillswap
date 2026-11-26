@@ -7,7 +7,7 @@ const LEARNER_PROFILE_KEY = 'skillswap_learner_profile'
 const EMAIL_ROLE_KEY = 'skillswap_email_roles' // Store email -> role mapping
 const RESET_VERSION_KEY = 'skillswap_reset_version'
 const STORAGE_RESET_VERSION = 'reset-2025-12-02'
-const API_BASE_URL = 'http://localhost:5000'
+const API_BASE_URL = import.meta.env.VITE_API_URL
 const difficultyLevels = ['Beginner', 'Intermediate', 'Pro']
 
 const initialForm = {
