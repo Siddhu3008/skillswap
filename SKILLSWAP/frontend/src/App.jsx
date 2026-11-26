@@ -4,7 +4,7 @@ import './App.css'
 
 const EMAIL_STORAGE_KEY = 'skillswap_emails'
 const LEARNER_PROFILE_KEY = 'skillswap_learner_profile'
-const EMAIL_ROLE_KEY = 'skillswap_email_roles' // Store email -> role mapping
+// EMAIL_ROLE_KEY removed; role mapping now fetched from backend
 const RESET_VERSION_KEY = 'skillswap_reset_version'
 const STORAGE_RESET_VERSION = 'reset-2025-12-02'
 const API_BASE_URL = import.meta.env.VITE_API_URL
@@ -95,29 +95,6 @@ const deriveCertifiedTopics = (text) => {
   return ['Curriculum design', 'Learner engagement', 'Assessment strategy']
 }
 
-const mockAuthRequest = (payload) =>
-  new Promise((resolve) => {
-    const randomId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `mock-${Date.now()}-${Math.round(Math.random() * 1e5)}`
-
-    setTimeout(() => {
-      resolve({
-        user: {
-          id: randomId,
-          fullName:
-            payload.fullName ||
-            (payload.role === 'tutor' ? 'SkillSwap Tutor' : 'SkillSwap Learner'),
-          email: payload.email,
-          role: payload.role,
-          createdAt: new Date().toISOString(),
-        },
-        token: 'mock-token',
-      })
-    }, 650)
-  })
-
 function App() {
   const [mode, setMode] = useState('login')
   const [form, setForm] = useState(initialForm)
@@ -136,7 +113,8 @@ function App() {
     topics: [],
   })
   const [savedEmails, setSavedEmails] = useState([])
-  const [emailRoles, setEmailRoles] = useState({}) // Store email -> role mapping
+  // State for email registration status fetched from backend
+  const [emailStatus, setEmailStatus] = useState({ email: '', registered: false, role: '', loading: false, error: false })
   const [selectedTopic, setSelectedTopic] = useState(null)
   const [selectedLevel, setSelectedLevel] = useState(null)
   const [uploadedVideos, setUploadedVideos] = useState([])
@@ -185,7 +163,7 @@ function App() {
     const currentVersion = localStorage.getItem(RESET_VERSION_KEY)
     if (currentVersion !== STORAGE_RESET_VERSION) {
       localStorage.removeItem(EMAIL_STORAGE_KEY)
-      localStorage.removeItem(EMAIL_ROLE_KEY)
+      // Removed EMAIL_ROLE_KEY cleanup as role mapping is now fetched from backend
       localStorage.removeItem(LEARNER_PROFILE_KEY)
       sessionStorage.clear()
       localStorage.setItem(RESET_VERSION_KEY, STORAGE_RESET_VERSION)
@@ -202,12 +180,7 @@ function App() {
     } catch {
       setSavedEmails([])
     }
-    try {
-      const storedRoles = JSON.parse(localStorage.getItem(EMAIL_ROLE_KEY)) ?? {}
-      setEmailRoles(storedRoles)
-    } catch {
-      setEmailRoles({})
-    }
+    // Email role mapping removed; will fetch from backend
   }, [])
 
   useEffect(() => {
@@ -273,18 +246,35 @@ function App() {
       }
       return updated
     })
-    // Store email -> role mapping
-    if (role && typeof window !== 'undefined') {
-      setEmailRoles((prev) => {
-        const updated = { ...prev, [email]: role }
-        localStorage.setItem(EMAIL_ROLE_KEY, JSON.stringify(updated))
-        return updated
-      })
-    }
+    // No longer storing role mapping locally; role will be fetched from backend
   }
 
   const isRegister = mode === 'register'
   const actionLabel = isRegister ? 'Create account' : 'Access dashboard'
+
+  useEffect(() => {
+    const email = form.email.trim().toLowerCase()
+    if (stage !== 'auth' || isRegister || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setEmailStatus({ email: '', registered: false, role: '', loading: false, error: false })
+      return
+    }
+    const controller = new AbortController()
+    setEmailStatus({ email, registered: false, role: '', loading: true, error: false })
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/auth/status?email=${encodeURIComponent(email)}`, { signal: controller.signal, cache: 'no-store' })
+        if (!response.ok) throw new Error('Status lookup failed')
+        const data = await response.json()
+        if (typeof data.registered !== 'boolean' || (data.registered && !['learner', 'tutor'].includes(data.role))) throw new Error('Invalid status response')
+        if (controller.signal.aborted) return
+        setEmailStatus({ email, registered: data.registered, role: data.role || '', loading: false, error: false })
+        if (data.registered) setForm(prev => prev.email.trim().toLowerCase() === email ? { ...prev, role: data.role } : prev)
+      } catch {
+        if (!controller.signal.aborted) setEmailStatus({ email, registered: false, role: '', loading: false, error: true })
+      }
+    }, 500)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [form.email, isRegister, stage])
 
   const endpoint = useMemo(
     () => (isRegister ? '/api/auth/register' : '/api/auth/login'),
@@ -415,27 +405,12 @@ function App() {
       const result = await response.json()
 
       // Placeholder for navigation/token handling
-      console.info('Auth result:', result)
       handleAuthSuccess(result.user, 'live')
     } catch (error) {
       console.error('Auth API call failed:', error)
-      const shouldMock =
-        error?.message?.toLowerCase().includes('failed to fetch') ||
-        error?.name === 'TypeError'
-
-      if (shouldMock) {
-        setStatus({
-          type: 'loading',
-          message: 'API unreachable. Switching to offline preview...',
-        })
-        const mock = await mockAuthRequest(payload)
-        handleAuthSuccess(mock.user, 'mock')
-        return
-      }
-
       setStatus({
         type: 'error',
-        message: error.message ?? 'Unable to reach SkillSwap servers.',
+        message: error instanceof TypeError ? 'Unable to reach SkillSwap servers. Please try again.' : (error.message ?? 'Unable to reach SkillSwap servers.'),
       })
     }
   }
@@ -901,7 +876,7 @@ function App() {
         error?.message?.toLowerCase().includes('failed to fetch') ||
         error?.name === 'TypeError' ||
         error?.message?.toLowerCase().includes('network')
-      
+
       if (isNetworkError) {
         setUploadStatus({
           state: 'error',
@@ -936,7 +911,7 @@ function App() {
 
   const renderStagePanel = () => {
     if (stage === 'verify') {
-  return (
+      return (
         <section className="flex-1 rounded-2xl border border-amber-100 bg-white/90 p-6 shadow-glow">
           <button
             type="button"
@@ -984,13 +959,12 @@ function App() {
 
           {certificateStatus.state !== 'idle' && (
             <div
-              className={`mt-4 rounded-2xl border p-4 text-sm ${
-                certificateStatus.state === 'success'
+              className={`mt-4 rounded-2xl border p-4 text-sm ${certificateStatus.state === 'success'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   : certificateStatus.state === 'error'
                     ? 'border-rose-200 bg-rose-50 text-rose-700'
                     : 'border-brand-200 bg-brand-50 text-brand-700'
-              }`}
+                }`}
             >
               <p className="font-semibold">{certificateStatus.message}</p>
               {certificateStatus.text && (
@@ -1021,7 +995,7 @@ function App() {
           >
             ← Back
           </button>
-      <div>
+          <div>
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-500">
               Tutor stack
             </p>
@@ -1032,7 +1006,7 @@ function App() {
               Pick at least one course and one technology so learners can match
               with you confidently.
             </p>
-      </div>
+          </div>
 
           <div className="rounded-2xl border border-slate-100 bg-slate-50/60 p-4">
             <p className="text-xs font-semibold uppercase tracking-[0.3em] text-slate-500">
@@ -1074,7 +1048,7 @@ function App() {
                     className={`rounded-2xl border px-4 py-3 text-left text-sm font-medium transition ${active ? 'border-brand-500 bg-brand-50 text-brand-900' : 'border-slate-200 text-slate-600 hover:border-brand-200'}`}
                   >
                     {course}
-        </button>
+                  </button>
                 )
               })}
             </div>
@@ -1112,28 +1086,26 @@ function App() {
                     key={topic}
                     type="button"
                     onClick={() => toggleSkill('topics', topic)}
-                    className={`rounded-2xl border px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide transition ${
-                      active
+                    className={`rounded-2xl border px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide transition ${active
                         ? 'border-brand-500 bg-brand-100 text-brand-800'
                         : 'border-slate-200 text-slate-500 hover:border-brand-200'
-                    }`}
+                      }`}
                   >
                     {topic}
                   </button>
                 )
               })}
-      </div>
+            </div>
           </div>
 
           <button
             type="button"
             disabled={!readyForSummary}
             onClick={finalizeTutorProfile}
-            className={`w-full rounded-2xl px-6 py-3 text-base font-semibold text-white transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-500 ${
-              readyForSummary
+            className={`w-full rounded-2xl px-6 py-3 text-base font-semibold text-white transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-500 ${readyForSummary
                 ? 'bg-slate-900 hover:bg-slate-800'
                 : 'cursor-not-allowed bg-slate-300'
-            }`}
+              }`}
           >
             {readyForSummary ? 'Publish tutor profile' : 'Select your stack'}
           </button>
@@ -1371,11 +1343,10 @@ function App() {
                     key={`${topic.category}-${topic.label}`}
                     type="button"
                     onClick={() => selectLearnerTopic(topic.label)}
-                    className={`rounded-2xl border px-4 py-3 text-left transition ${
-                      active
+                    className={`rounded-2xl border px-4 py-3 text-left transition ${active
                         ? 'border-brand-500 bg-brand-50 text-brand-900 shadow-sm'
                         : 'border-slate-200 text-slate-600 hover:border-brand-200'
-                    }`}
+                      }`}
                   >
                     <p className="text-xs font-semibold uppercase tracking-[0.3em] text-slate-400">
                       {topic.category}
@@ -1401,11 +1372,10 @@ function App() {
                       key={level}
                       type="button"
                       onClick={() => selectLearnerLevel(level)}
-                      className={`rounded-full border px-5 py-2 text-sm font-semibold transition ${
-                        active
+                      className={`rounded-full border px-5 py-2 text-sm font-semibold transition ${active
                           ? 'border-slate-900 bg-slate-900 text-white'
                           : 'border-slate-300 text-slate-600 hover:border-slate-500'
-                      }`}
+                        }`}
                     >
                       {level}
                     </button>
@@ -1568,11 +1538,10 @@ function App() {
                       setSelectedTopic(topic)
                       setSelectedLevel(null)
                     }}
-                    className={`rounded-2xl border px-4 py-3 text-left transition ${
-                      active
+                    className={`rounded-2xl border px-4 py-3 text-left transition ${active
                         ? 'border-brand-500 bg-brand-50 text-brand-900 shadow-sm'
                         : 'border-slate-200 text-slate-600 hover:border-brand-200'
-                    }`}
+                      }`}
                   >
                     <p className="text-xs font-semibold uppercase tracking-[0.3em] text-slate-400">
                       {topic.category}
@@ -1606,11 +1575,10 @@ function App() {
                       key={level}
                       type="button"
                       onClick={() => setSelectedLevel(level)}
-                      className={`rounded-full border px-5 py-2 text-sm font-semibold transition ${
-                        active
+                      className={`rounded-full border px-5 py-2 text-sm font-semibold transition ${active
                           ? 'border-slate-900 bg-slate-900 text-white'
                           : 'border-slate-300 text-slate-600 hover:border-slate-500'
-                      }`}
+                        }`}
                     >
                       {level}
                     </button>
@@ -1681,11 +1649,10 @@ function App() {
                     disabled={
                       uploadStatus.state === 'loading' || pendingUploads.length === 0 || !selectedTopic
                     }
-                    className={`w-full rounded-2xl px-6 py-3 text-base font-semibold text-white transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-500 ${
-                      uploadStatus.state === 'loading' || pendingUploads.length === 0
+                    className={`w-full rounded-2xl px-6 py-3 text-base font-semibold text-white transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-brand-500 ${uploadStatus.state === 'loading' || pendingUploads.length === 0
                         ? 'cursor-not-allowed bg-slate-300'
                         : 'bg-slate-900 hover:bg-slate-800'
-                    }`}
+                      }`}
                   >
                     {uploadStatus.state === 'loading' ? 'Uploading...' : 'Submit to learners'}
                   </button>
@@ -1704,15 +1671,14 @@ function App() {
 
                 {uploadStatus.state !== 'idle' && (
                   <div
-                    className={`rounded-2xl border p-4 text-sm ${
-                      uploadStatus.state === 'success'
+                    className={`rounded-2xl border p-4 text-sm ${uploadStatus.state === 'success'
                         ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                         : uploadStatus.state === 'warning'
                           ? 'border-amber-200 bg-amber-50 text-amber-700'
                           : uploadStatus.state === 'error'
                             ? 'border-rose-200 bg-rose-50 text-rose-700'
                             : 'border-slate-200 bg-slate-50 text-slate-500'
-                    }`}
+                      }`}
                   >
                     <p className="font-semibold">{uploadStatus.message}</p>
                     {uploadStatus.state === 'warning' && (
@@ -1865,11 +1831,10 @@ function App() {
                   {tutorDoubts.map((doubt) => (
                     <div
                       key={doubt._id}
-                      className={`rounded-xl border p-4 ${
-                        doubt.isAnswered
+                      className={`rounded-xl border p-4 ${doubt.isAnswered
                           ? 'border-emerald-200 bg-white'
                           : 'border-amber-300 bg-white shadow-sm'
-                      }`}
+                        }`}
                     >
                       <div className="mb-3 flex items-start justify-between">
                         <div className="flex-1">
@@ -2048,11 +2013,8 @@ function App() {
               type="email"
               value={form.email}
               onChange={(event) => {
-                updateField('email', event.target.value)
-                // Auto-set role if we know it for this email
-                if (!isRegister && emailRoles[event.target.value]) {
-                  updateField('role', emailRoles[event.target.value])
-                }
+                updateField('email', event.target.value);
+                setEmailStatus({ email: '', registered: false, role: '', loading: false, error: false })
               }}
               placeholder="you@skillswap.com"
               required
@@ -2151,22 +2113,21 @@ function App() {
               </div>
             </div>
           )}
-          
-          {!isRegister && form.email && emailRoles[form.email] && (
+
+          {!isRegister && form.email.trim() && emailStatus.email === form.email.trim().toLowerCase() && (
             <div className="rounded-xl border border-brand-200 bg-brand-50 px-4 py-2 text-sm text-brand-700">
-              <p className="font-semibold">Registered as: {emailRoles[form.email]}</p>
+              <p className="font-semibold">{emailStatus.loading ? 'Checking registration status…' : emailStatus.error ? 'Unable to check registration status. Please try again.' : emailStatus.registered ? `Registered as: ${emailStatus.role === 'tutor' ? 'Tutor' : 'Learner'}` : 'Email not registered. Please register first.'}</p>
             </div>
           )}
 
           {status.type !== 'idle' && (
             <p
-              className={`text-sm ${
-                status.type === 'error'
+              className={`text-sm ${status.type === 'error'
                   ? 'text-rose-600'
                   : status.type === 'success'
                     ? 'text-emerald-600'
                     : 'text-slate-500'
-              }`}
+                }`}
             >
               {status.message}
             </p>
@@ -2197,39 +2158,32 @@ function App() {
         <button
           type="button"
           onClick={() => setShowProfileMenu(!showProfileMenu)}
-          className={`flex h-12 w-12 items-center justify-center rounded-full text-white shadow-lg transition focus:outline-none focus:ring-2 focus:ring-offset-2 ${
-            user.role === 'tutor' 
-              ? 'bg-brand-600 hover:bg-brand-700 focus:ring-brand-500' 
+          className={`flex h-12 w-12 items-center justify-center rounded-full text-white shadow-lg transition focus:outline-none focus:ring-2 focus:ring-offset-2 ${user.role === 'tutor'
+              ? 'bg-brand-600 hover:bg-brand-700 focus:ring-brand-500'
               : 'bg-emerald-600 hover:bg-emerald-700 focus:ring-emerald-500'
-          }`}
+            }`}
         >
           <span className="text-xl">👤</span>
         </button>
 
         {showProfileMenu && (
-          <div className={`absolute right-0 top-14 w-96 max-h-[85vh] flex flex-col rounded-2xl border-2 shadow-xl overflow-hidden ${
-            user.role === 'tutor' 
-              ? 'border-brand-500 bg-gradient-to-br from-white to-brand-50' 
+          <div className={`absolute right-0 top-14 w-96 max-h-[85vh] flex flex-col rounded-2xl border-2 shadow-xl overflow-hidden ${user.role === 'tutor'
+              ? 'border-brand-500 bg-gradient-to-br from-white to-brand-50'
               : 'border-emerald-500 bg-gradient-to-br from-white to-emerald-50'
-          }`}>
-            <div className={`flex-shrink-0 mb-4 border-b-2 pb-4 px-6 pt-6 ${
-              user.role === 'tutor' ? 'border-brand-200' : 'border-emerald-200'
             }`}>
-              <h3 className={`text-lg font-semibold ${
-                user.role === 'tutor' ? 'text-brand-900' : 'text-emerald-900'
-              }`}>{user.fullName}</h3>
-              <p className={`text-sm ${
-                user.role === 'tutor' ? 'text-brand-700' : 'text-emerald-700'
-              }`}>{user.email}</p>
-              <p className={`mt-1 text-xs font-semibold uppercase ${
-                user.role === 'tutor' ? 'text-brand-600' : 'text-emerald-600'
+            <div className={`flex-shrink-0 mb-4 border-b-2 pb-4 px-6 pt-6 ${user.role === 'tutor' ? 'border-brand-200' : 'border-emerald-200'
               }`}>
+              <h3 className={`text-lg font-semibold ${user.role === 'tutor' ? 'text-brand-900' : 'text-emerald-900'
+                }`}>{user.fullName}</h3>
+              <p className={`text-sm ${user.role === 'tutor' ? 'text-brand-700' : 'text-emerald-700'
+                }`}>{user.email}</p>
+              <p className={`mt-1 text-xs font-semibold uppercase ${user.role === 'tutor' ? 'text-brand-600' : 'text-emerald-600'
+                }`}>
                 {user.role === 'tutor' ? '👨‍🏫 Tutor' : '👨‍🎓 Learner'}
               </p>
               {loginTime && (
-                <p className={`mt-2 text-xs ${
-                  user.role === 'tutor' ? 'text-brand-600' : 'text-emerald-600'
-                }`}>
+                <p className={`mt-2 text-xs ${user.role === 'tutor' ? 'text-brand-600' : 'text-emerald-600'
+                  }`}>
                   Logged in: {new Date(loginTime).toLocaleString()}
                 </p>
               )}
@@ -2328,9 +2282,8 @@ function App() {
               </div>
             )}
 
-            <div className={`flex-shrink-0 border-t-2 pt-4 px-6 pb-6 ${
-              user.role === 'tutor' ? 'border-brand-200' : 'border-emerald-200'
-            }`}>
+            <div className={`flex-shrink-0 border-t-2 pt-4 px-6 pb-6 ${user.role === 'tutor' ? 'border-brand-200' : 'border-emerald-200'
+              }`}>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -2537,11 +2490,10 @@ function App() {
                 {videoDoubts.map((doubt) => (
                   <div
                     key={doubt._id}
-                    className={`rounded-xl border p-4 ${
-                      doubt.isAnswered
+                    className={`rounded-xl border p-4 ${doubt.isAnswered
                         ? 'border-emerald-200 bg-emerald-50/50'
                         : 'border-amber-200 bg-amber-50/50'
-                    }`}
+                      }`}
                   >
                     <div className="mb-2 flex items-start justify-between">
                       <div className="flex-1">
@@ -2822,7 +2774,7 @@ function App() {
               curious learner. SkillSwap matches goals, schedules, and expectations
               to keep growth intentional.
             </p>
-      </div>
+          </div>
           <ul className="space-y-3 text-sm text-white/80">
             <li className="flex items-center gap-3">
               <span className="h-8 w-8 rounded-full bg-white/15 text-center text-lg leading-8">1</span>
